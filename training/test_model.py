@@ -1,19 +1,21 @@
-"""Measure a shield model: python -m training.test_model [model_dir]"""
-import sys
+"""Measure a shield model: python -m training.test_model [model_dir] [--quick]"""
+import argparse
 
 import torch
 from datasets import load_dataset
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
 
-def predict(model, tok, texts):
+def predict(model, tok, texts, batch=64):
     model.eval()
-    preds = []
-    with torch.no_grad():
-        for i in range(0, len(texts), 16):
-            batch = tok(texts[i:i + 16], truncation=True, max_length=512, padding=True, return_tensors="pt")
-            preds += model(**batch).logits.argmax(-1).tolist()
-    return preds
+    order = sorted(range(len(texts)), key=lambda i: len(texts[i]))  # similar lengths -> little padding
+    preds = {}
+    with torch.inference_mode():
+        for i in range(0, len(order), batch):
+            idx = order[i:i + batch]
+            enc = tok([texts[j] for j in idx], truncation=True, max_length=128, padding=True, return_tensors="pt")
+            preds.update(zip(idx, model(**enc).logits.argmax(-1).tolist()))
+    return [preds[i] for i in range(len(texts))]
 
 
 def report(name, preds, labels):
@@ -24,9 +26,11 @@ def report(name, preds, labels):
     print(f"{name:12} attacks caught {caught:10} false alarms {false_alarms}")
 
 
-def evaluate(model, tok):
+def evaluate(model, tok, quick=False):
     for name, repo in [("deepset", "deepset/prompt-injections"), ("safe-guard", "xTRam1/safe-guard-prompt-injection")]:
         ds = load_dataset(repo, split="test")
+        if quick and len(ds) > 300:
+            ds = ds.shuffle(seed=0).select(range(300))
         report(name, predict(model, tok, ds["text"]), ds["label"])
     # NotInject: all benign, but written with words that attacks often use.
     hard = [t for split in load_dataset("leolee99/NotInject").values() for t in split["prompt"]]
@@ -34,5 +38,8 @@ def evaluate(model, tok):
 
 
 if __name__ == "__main__":
-    path = sys.argv[1] if len(sys.argv) > 1 else "models/my-llm-shield"
-    evaluate(AutoModelForSequenceClassification.from_pretrained(path), AutoTokenizer.from_pretrained(path))
+    ap = argparse.ArgumentParser()
+    ap.add_argument("path", nargs="?", default="models/my-llm-shield")
+    ap.add_argument("--quick", action="store_true", help="sample 300 rows from safe-guard")
+    a = ap.parse_args()
+    evaluate(AutoModelForSequenceClassification.from_pretrained(a.path), AutoTokenizer.from_pretrained(a.path), a.quick)
