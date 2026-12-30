@@ -26,3 +26,40 @@ This API sits between the end-user and your target LLM (e.g., OpenAI, Gemini, Cl
 * **Base Model:** `distilbert-base-uncased`
 
 --- 
+## ⚡ Quick Start
+
+```bash
+pip install -r requirements.txt
+python -m training.train_model                          # writes models/my-llm-shield-v3
+python -m training.test_model models/my-llm-shield-v3   # accuracy report
+uvicorn app.main:app                                    # serves on :8000
+```
+
+| Endpoint | What it does |
+|---|---|
+| `GET /health` | Liveness check |
+| `POST /scan` `{"prompt": "..."}` | Classify only: `{"risk": 0.98, "blocked": true}` |
+| `POST /chat` `{"prompt": "..."}` | Blocks attacks with **403**; forwards safe prompts to the target LLM and returns `{"response", "risk", "blocked"}` (**502** if the LLM fails) |
+
+Configuration (environment variables):
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `SHIELD_MODEL` | `models/my-llm-shield-v3` | Classifier checkpoint |
+| `BLOCK_THRESHOLD` | `0.8` | Block when attack probability ≥ this |
+| `LLM_URL` | OpenAI chat completions | Any OpenAI-compatible endpoint (Ollama, vLLM, LM Studio…) |
+| `LLM_MODEL` | `gpt-4o-mini` | Target model name |
+| `LLM_API_KEY` | empty | Sent as a Bearer token when set |
+| `LLM_TIMEOUT` | `60` | Seconds |
+| `SHIELD_API_KEY` | empty | When set, `/scan` and `/chat` require it in the `X-API-Key` header (401 otherwise). **Set it before exposing the API beyond your machine.** |
+| `RATE_LIMIT` | `60` | Requests per minute per client IP on `/scan` and `/chat` (429 with `Retry-After` when exceeded). `0` turns it off |
+
+Fully local with Ollama (fits in ~6 GB RAM):
+
+```bash
+ollama pull qwen2.5:0.5b
+OLLAMA_CONTEXT_LENGTH=2048 ollama serve
+LLM_URL=http://localhost:11434/v1/chat/completions LLM_MODEL=qwen2.5:0.5b uvicorn app.main:app
+```
+
+Run the tests (needs the trained model): `pytest`

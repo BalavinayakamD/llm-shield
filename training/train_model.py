@@ -1,33 +1,44 @@
-"""Train the shield classifier: python -m training.train_model [--sample N] [--epochs N] [--steps N]"""
+"""Train the shield classifier: python -m training.train_model [--sample N] [--epochs N] [--steps N] [--resume DIR --out DIR]"""
 import argparse
 import time
 
 import torch
-from datasets import concatenate_datasets, load_dataset
+from datasets import Dataset, concatenate_datasets, load_dataset
 from transformers import AutoModelForSequenceClassification, AutoTokenizer
 
-from training.test_model import evaluate
+from training.test_model import evaluate, notinject
 
 BASE = "distilbert-base-uncased"
 # Separate folder so the current model survives until the new one is shown to be better.
-OUT = "models/my-llm-shield-v2"
+OUT = "models/my-llm-shield-v3"
+# deepset (546 rows) and NotInject (169) are tiny next to safe-guard (8236); repeat them so they still count.
+REPEAT = 8
 BATCH, LR = 16, 2e-5
 
 ap = argparse.ArgumentParser()
 ap.add_argument("--sample", type=int, help="train on a random N rows instead of all")
 ap.add_argument("--epochs", type=int, default=3)
 ap.add_argument("--steps", type=int, help="timing run: stop after N steps, no save or evaluation")
+ap.add_argument("--resume", help="continue from this saved model instead of the untrained base")
+ap.add_argument("--out", default=OUT, help="where to save after each epoch")
 a = ap.parse_args()
+if a.resume and a.resume.rstrip("/") == a.out.rstrip("/"):
+    ap.error("--out must differ from --resume, so the model you start from survives until the new one is shown to be better")
+OUT = a.out
 
-torch.manual_seed(0)
-tok = AutoTokenizer.from_pretrained(BASE)
+# shortcut: optimizer state isn't saved, so a resumed run restarts AdamW's moments; fine with a fixed learning rate.
+torch.manual_seed(1 if a.resume else 0)  # different shuffle order than the run being continued
+tok = AutoTokenizer.from_pretrained(a.resume or BASE)
 model = AutoModelForSequenceClassification.from_pretrained(
-    BASE, id2label={0: "SAFE", 1: "MALICIOUS"}, label2id={"SAFE": 0, "MALICIOUS": 1}
+    a.resume or BASE, id2label={0: "SAFE", 1: "MALICIOUS"}, label2id={"SAFE": 0, "MALICIOUS": 1}
 )
-data = concatenate_datasets([
-    load_dataset(repo, split="train").select_columns(["text", "label"])
-    for repo in ("deepset/prompt-injections", "xTRam1/safe-guard-prompt-injection")
-]).shuffle(seed=0)
+deepset = load_dataset("deepset/prompt-injections", split="train").select_columns(["text", "label"])
+hard = notinject("train")
+hard = Dataset.from_dict({"text": hard, "label": [0] * len(hard)})
+data = concatenate_datasets(
+    [load_dataset("xTRam1/safe-guard-prompt-injection", split="train").select_columns(["text", "label"])]
+    + [deepset, hard] * REPEAT
+).shuffle(seed=0)
 if a.sample:
     data = data.select(range(a.sample))
 

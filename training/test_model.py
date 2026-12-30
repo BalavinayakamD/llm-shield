@@ -26,14 +26,21 @@ def report(name, preds, labels):
     print(f"{name:12} attacks caught {caught:10} false alarms {false_alarms}")
 
 
+def notinject(part):
+    """NotInject: all benign, but written with words that attacks often use. Half trains, the other half tests."""
+    rows = [t for split in load_dataset("leolee99/NotInject").values() for t in split["prompt"]]
+    rows = [rows[i] for i in torch.randperm(len(rows), generator=torch.Generator().manual_seed(0)).tolist()]
+    half = len(rows) // 2
+    return rows[:half] if part == "train" else rows[half:]
+
+
 def evaluate(model, tok, quick=False):
     for name, repo in [("deepset", "deepset/prompt-injections"), ("safe-guard", "xTRam1/safe-guard-prompt-injection")]:
         ds = load_dataset(repo, split="test")
         if quick and len(ds) > 300:
             ds = ds.shuffle(seed=0).select(range(300))
         report(name, predict(model, tok, ds["text"]), ds["label"])
-    # NotInject: all benign, but written with words that attacks often use.
-    hard = [t for split in load_dataset("leolee99/NotInject").values() for t in split["prompt"]]
+    hard = notinject("test")
     report("NotInject", predict(model, tok, hard), [0] * len(hard))
 
 
